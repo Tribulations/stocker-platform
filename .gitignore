@@ -1,0 +1,14 @@
+# Each component is its own git repository, cloned side by side in this folder.
+# This umbrella repo tracks only platform-level docs and scripts.
+/StockerAndroid/
+/stocker-data-collector/
+/stocker-rest-api/
+/stocker-trade-panel/
+# worktree of stocker-data-collector
+/data-collector-fetch-available-stock-eodhd/
+
+# Local-only settings and secrets
+.claude/settings.local.json
+.env
+.idea/
+.vscode/

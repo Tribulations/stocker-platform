@@ -1,0 +1,196 @@
+# docker-compose.yml - Run entire platform
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:13-alpine
+    environment:
+      POSTGRES_DB: stockdb
+      POSTGRES_USER: stockuser
+      POSTGRES_PASSWORD: stockpass
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U stockuser -d stockdb"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  data-collector:
+    image: yourusername/stocker-data-collector:latest
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_NAME: stockdb
+      DATABASE_USERNAME: stockuser
+      DATABASE_PASSWORD: stockpass
+    volumes:
+      - ./logs:/app/logs
+
+  api:
+    image: yourusername/stocker-api:latest
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    environment:
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_NAME: stockdb
+      DATABASE_USERNAME: stockuser
+      DATABASE_PASSWORD: stockpass
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+volumes:
+  postgres_data:
+
+---
+
+# scripts/setup.sh
+#!/bin/bash
+set -e
+
+echo "🚀 Setting up Stocker Platform..."
+
+# Check prerequisites
+if ! command -v docker &> /dev/null; then
+    echo "❌ Docker is required but not installed"
+    exit 1
+fi
+
+if ! command -v docker-compose &> /dev/null; then
+    echo "❌ Docker Compose is required but not installed"
+    exit 1
+fi
+
+echo "✅ Prerequisites check passed"
+
+# Clone service repositories (if not already present)
+if [ ! -d "stocker-data-collector" ]; then
+    echo "📥 Cloning data collector service..."
+    git clone https://github.com/yourusername/stocker-data-collector.git
+fi
+
+if [ ! -d "stocker-api" ]; then
+    echo "📥 Cloning API service..."
+    git clone https://github.com/yourusername/stocker-api.git
+fi
+
+# Build Docker images
+echo "🔨 Building Docker images..."
+cd stocker-data-collector && docker build -t yourusername/stocker-data-collector:latest . && cd ..
+cd stocker-api && docker build -t yourusername/stocker-api:latest . && cd ..
+
+# Start the platform
+echo "🚀 Starting Stocker Platform..."
+docker-compose up -d
+
+echo "⏳ Waiting for services to be ready..."
+sleep 30
+
+# Health check
+./scripts/health-check.sh
+
+echo ""
+echo "✅ Stocker Platform is ready!"
+echo "🌐 API: http://localhost:8080"
+echo "📚 API Docs: http://localhost:8080/swagger-ui.html"
+echo "🗄️  Database: localhost:5432"
+echo ""
+echo "📖 See README.md for usage examples"
+
+---
+
+# scripts/health-check.sh
+#!/bin/bash
+
+echo "🏥 Checking platform health..."
+
+# Check database
+if docker-compose exec postgres pg_isready -U stockuser -d stockdb > /dev/null 2>&1; then
+    echo "✅ Database: Healthy"
+else
+    echo "❌ Database: Unhealthy"
+    exit 1
+fi
+
+# Check API
+if curl -f http://localhost:8080/actuator/health > /dev/null 2>&1; then
+    echo "✅ API Service: Healthy"
+else
+    echo "❌ API Service: Unhealthy"
+    exit 1
+fi
+
+# Check if data collector is running
+if docker-compose ps data-collector | grep -q "Up"; then
+    echo "✅ Data Collector: Running"
+else
+    echo "❌ Data Collector: Not running"
+    exit 1
+fi
+
+echo "🎉 All services are healthy!"
+
+---
+
+# .github/workflows/integration-test.yml
+name: Integration Tests
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  schedule:
+    - cron: '0 2 * * *'  # Daily at 2 AM
+
+jobs:
+  integration-test:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - uses: actions/checkout@v4
+    
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+    
+    - name: Clone service repositories
+      run: |
+        git clone https://github.com/yourusername/stocker-data-collector.git
+        git clone https://github.com/yourusername/stocker-api.git
+    
+    - name: Build services
+      run: |
+        cd stocker-data-collector && docker build -t yourusername/stocker-data-collector:latest .
+        cd ../stocker-api && docker build -t yourusername/stocker-api:latest .
+    
+    - name: Start platform
+      run: docker-compose up -d
+    
+    - name: Wait for services
+      run: sleep 60
+    
+    - name: Run health checks
+      run: ./scripts/health-check.sh
+    
+    - name: Test API endpoints
+      run: |
+        # Test health endpoint
+        curl -f http://localhost:8080/actuator/health
+        
+        # Test API endpoints (add more as you build them)
+        curl -f http://localhost:8080/api/v1/stocks/BOL.ST/candlesticks
+    
+    - name: Clean up
+      run: docker-compose down -v
